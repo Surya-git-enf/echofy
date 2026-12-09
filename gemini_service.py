@@ -206,7 +206,7 @@ def transcribe_and_translate(audio_path: str, target_language_label: str, total_
 # track, decides who speaks and how (face and voice), and writes the dub.
 # ---------------------------------------------------------------------------
 
-WORDS_PER_SECOND_CEILING = 3.0  # a line that needs more than this many words per second will not fit its slot
+WORDS_PER_SECOND_CEILING = 2.5  # a line that needs more than this many words per second will not fit its slot
 MIN_PART_SECONDS = 0.4
 FILE_WAIT_SECONDS = 240
 
@@ -472,6 +472,64 @@ def build_script_from_lines(source_lines: list, data: dict, total_duration: floa
     script["keep_terms"] = _protected_names(data)
     script["warnings"] = warnings
     return script
+
+
+SHORTEN_PROMPT_TEMPLATE = """These {target_language} dub lines are too long to be spoken in the time their scene allows.
+Rewrite each one so it can be spoken in about the seconds given. Keep the meaning, the speaker's attitude and the
+emotion. Cut filler and repetition first, then say the same thing in fewer words.
+
+RULES
+- Names stay exactly as written: {names}.
+- Short English phrases (yes, ok, sorry, thanks, I love you) stay in English, in Latin script.
+- Keep the angle-bracket tags that carry the emotion, in lower case. Do not add new kinds of tag.
+- The line must still contain spoken words, never only a tag.
+- Write in {target_language}, in everyday speech.
+
+LINES
+{rows}
+
+OUTPUT: JSON only, in this shape: {{"lines": [{{"id": 0, "text": "the shorter dub line"}}]}}
+"""
+
+
+def shorten_lines(items: list, target_language_label: str, keep_terms: list = None) -> dict:
+    """
+    Studio dubbers rewrite a line that will not fit. items: [{"id", "text", "seconds" (time available),
+    "needed" (seconds the current text takes)}]. Returns {id: shorter text} for the lines that came back
+    usable and really shorter. One Gemini call, text only.
+    """
+    if not items:
+        return {}
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is not set.")
+    model = os.getenv("GEMINI_DIALOGUE_MODEL") or MODEL_NAME
+    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(api_version=API_VERSION))
+
+    rows = []
+    for it in items:
+        words = max(1, len(it["text"].split()))
+        target = max(1, int(words * it["seconds"] / max(it["needed"], 0.1) * 0.9))
+        rows.append(f'  id={it["id"]}  about {it["seconds"]:.1f}s, at most {target} words (now {words} words, '
+                    f'{it["needed"]:.1f}s)  "{it["text"]}"')
+    prompt = SHORTEN_PROMPT_TEMPLATE.format(
+        target_language=target_language_label,
+        names=", ".join(keep_terms) if keep_terms else "none listed",
+        rows="\n".join(rows),
+    )
+    data = _generate(client, model, [prompt], DIALOGUE_SYSTEM_INSTRUCTION)
+
+    old = {it["id"]: it["text"] for it in items}
+    out = {}
+    for raw in data.get("lines") or []:
+        try:
+            lid = int(raw.get("id"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        text = clean_audio_tags(str(raw.get("text") or ""))
+        if lid in old and has_spoken_words(text) and len(text.split()) < len(old[lid].split()):
+            out[lid] = text
+    return out
 
 
 def _wait_until_active(client, uploaded):

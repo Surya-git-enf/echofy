@@ -31,6 +31,8 @@ def _time_slot(segments: list, index: int, total_duration: float) -> float:
 # A Gnani line that needs more than this speed-up is spoken faster (up to the engine's 1.15) and
 # re-recorded, instead of squeezing the finished audio. A squeezed clip loses naturalness first.
 REFIT_THRESHOLD = 1.12
+# A line that is still this much longer than its slot after the fastest allowed speech is rewritten shorter.
+OVERRUN_TOLERANCE = 0.15
 
 
 def _vision_input(local_video_path: str, audio_path: str, work_dir: str) -> str:
@@ -98,33 +100,77 @@ def process_video(local_video_path: str, target_language: str, voice_engine: str
     cast = voice_casting.build_cast(script["characters"], voice_engine, target_language)
 
     progress("Generating dubbed speech", 45)
-    segment_files = []
-    for i, seg in enumerate(segments):
+
+    def speak_and_fit(i: int, text: str, tag: str = "") -> dict:
+        """Record one line, fit it to its slot (re-recording faster if Gnani can), return the clip facts."""
+        seg = segments[i]
         voice = voice_casting.ensure_speaker(cast, seg["speaker"], voice_engine, target_language)
-        raw_path = os.path.join(work_dir, f"segment_{i}_raw.mp3")
+        raw_path = os.path.join(work_dir, f"segment_{i}{tag}_raw.mp3")
+        fit_path = os.path.join(work_dir, f"segment_{i}{tag}.wav")
+        slot = seg["slot_seconds"]
         tts_service.generate_speech(
-            seg["translated_text"], target_language, raw_path,
+            text, target_language, raw_path,
             engine=voice_engine, character_profile=seg["character_profile"],
             emotion=seg["emotion"], voice=voice,
         )
-        slot = _time_slot(segments, i, total_duration)
-        fit_path = os.path.join(work_dir, f"segment_{i}.wav")
         fit = video_service.prepare_segment(raw_path, fit_path, max_duration=slot, pitch_semitones=voice["pitch_semitones"])
         tts_speed = None
         if voice_engine == "gnani" and fit["speedup"] > REFIT_THRESHOLD:
-            base_speed = tts_service.gnani_prepare(seg["translated_text"], seg["emotion"])[1]
+            base_speed = tts_service.gnani_prepare(text, seg["emotion"])[1]
             tts_speed = min(tts_service.GNANI_MAX_SPEED, round(base_speed * fit["raw_duration"] / slot, 3))
             if tts_speed > base_speed + 0.02:
                 tts_service.generate_speech(
-                    seg["translated_text"], target_language, raw_path,
+                    text, target_language, raw_path,
                     engine=voice_engine, character_profile=seg["character_profile"],
                     emotion=seg["emotion"], voice=voice, speed=tts_speed,
                 )
                 fit = video_service.prepare_segment(raw_path, fit_path, max_duration=slot, pitch_semitones=voice["pitch_semitones"])
-        seg.update(tts_speed=tts_speed, index=i, voice_id=voice["voice_id"], tts_path=raw_path, slot_seconds=slot,
-                   raw_duration=fit["raw_duration"], speedup=fit["speedup"], dubbed_duration=fit["duration"])
-        segment_files.append({"start": seg["start"], "end": seg["end"], "path": fit_path})
-        progress("Generating dubbed speech", min(70, int(45 + 25 * (i + 1) / len(segments))))
+        return {"tts_speed": tts_speed, "voice_id": voice["voice_id"], "tts_path": raw_path, "fit_path": fit_path,
+                "raw_duration": fit["raw_duration"], "speedup": fit["speedup"], "dubbed_duration": fit["duration"],
+                "translated_text": text}
+
+    for i, seg in enumerate(segments):
+        seg["slot_seconds"] = _time_slot(segments, i, total_duration)
+        seg.update(index=i, rewritten=False, **speak_and_fit(i, seg["translated_text"]))
+        progress("Generating dubbed speech", min(62, int(45 + 17 * (i + 1) / len(segments))))
+
+    # Lines that still do not fit after the fastest allowed speech are rewritten shorter, the way a
+    # studio dubber would, and recorded again. The new take is kept only if it really is shorter.
+    too_long = [s for s in segments if s["dubbed_duration"] > s["slot_seconds"] + OVERRUN_TOLERANCE]
+    if too_long:
+        progress("Tightening long lines", 63)
+        try:
+            shorter = gemini_service.shorten_lines(
+                [{"id": s["index"], "text": s["translated_text"], "seconds": s["slot_seconds"] * 0.95,
+                  "needed": s["raw_duration"]} for s in too_long],
+                lang["label"], script.get("keep_terms"),
+            )
+        except Exception as exc:  # the dub still works without this pass; the scheduler handles the rest
+            print(f"[pipeline] could not shorten long lines ({str(exc)[:200]}); keeping them as they are.")
+            shorter = {}
+        for i, text in shorter.items():
+            take = speak_and_fit(i, text, tag="_s")
+            if take["dubbed_duration"] < segments[i]["dubbed_duration"]:
+                segments[i].update(take, rewritten=True)
+                segments[i]["translated_text"] = text
+        progress("Generating dubbed speech", 70)
+
+    # Place every clip on the timeline: never early, never overlapping, never drifting far from the original.
+    placed = video_service.schedule_clips(
+        [{"start": s["start"], "duration": s["dubbed_duration"]} for s in segments], total_duration)
+    segment_files = []
+    for seg, spot in zip(segments, placed):
+        path = seg["fit_path"]
+        if spot["cut"] > 0.03:
+            cut_path = os.path.join(work_dir, f"segment_{seg['index']}_cut.wav")
+            video_service.trim_with_fade(path, cut_path, spot["play"])
+            path = cut_path
+        # From here on "start" is where the line really plays (what the quality gate measures);
+        # "original_start" is where the speech was in the source video.
+        seg.update(original_start=seg["start"], start=spot["start"], shift_seconds=spot["shift"], cut_seconds=spot["cut"])
+        if spot["cut"] > 0.03:
+            seg["dubbed_duration"] = spot["play"]
+        segment_files.append({"start": spot["start"], "end": spot["start"] + spot["play"], "path": path})
 
     progress("Mixing dubbed audio track", 75)
     voice_track_path = os.path.join(work_dir, "dubbed_track.wav")
@@ -156,6 +202,13 @@ def process_video(local_video_path: str, target_language: str, voice_engine: str
         "segments": segments,
         "separation_method": separation_method,
         "voice_gain_db": voice_gain_db,
+        "timing": {
+            "lines": len(segments),
+            "rewritten_lines": sum(1 for s in segments if s.get("rewritten")),
+            "shifted_lines": sum(1 for s in segments if s.get("shift_seconds", 0) > 0.05),
+            "max_shift_seconds": round(max([s.get("shift_seconds", 0.0) for s in segments] or [0.0]), 2),
+            "cut_lines": sum(1 for s in segments if s.get("cut_seconds", 0) > 0.03),
+        },
     }
 
 

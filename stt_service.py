@@ -24,7 +24,7 @@ DEFAULT_LANGUAGES = "en-IN,hi-IN,te-IN,ta-IN"
 
 API_LIMIT_SECONDS = 30.0   # Gnani rejects longer audio
 MAX_CHUNK_SECONDS = 25.0   # hard cap per request, with margin
-TARGET_LINE_SECONDS = 12.0  # stretches longer than this are split again at quieter points
+TARGET_LINE_SECONDS = 10.0  # stretches longer than this are split again at quieter points
 MIN_SPEECH_SECONDS = 0.3
 PAD_SECONDS = 0.12
 MAX_RETRIES = 4

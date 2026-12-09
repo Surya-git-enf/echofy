@@ -14,6 +14,8 @@ import supabase_service
 BATCH_SIZE = 25  # max simultaneous ffmpeg inputs per mix pass — keeps command size/memory sane
 LOUDNESS_TARGET_LUFS = -17.0  # final mix target; the reference dub measures about -18.6 LUFS
 MAX_SPEEDUP = 1.35  # a dubbed line is sped up by at most this much to fit its time slot
+MAX_DRIFT = 1.2     # a line may start at most this many seconds after the original speech did
+CLIP_GAP = 0.06     # breathing room kept between two dubbed lines
 BACKGROUND_GAIN_DB = -3.0  # background level before ducking; ducking then lowers it further under speech
 VOICE_TARGET_LUFS = -19.0  # dubbed dialogue is levelled to this before mixing so ducking behaves the same for every TTS engine
 
@@ -117,6 +119,44 @@ def prepare_segment(src_path: str, dst_path: str, max_duration: float = None, pi
     ])
     os.remove(trimmed)
     return {"raw_duration": raw_duration, "speedup": speedup, "duration": get_duration_seconds(dst_path)}
+
+
+def schedule_clips(clips: list, total_duration: float, max_drift: float = None, gap: float = None) -> list:
+    """
+    Decide where each dubbed clip really plays. clips: [{"start": original start, "duration": clip length}].
+
+    A clip never starts before the original line did. If the line before it ran long, it waits for that
+    line to finish (plus a short gap), but never more than `max_drift` seconds late, so the dub falls
+    back into step at the next pause instead of drifting through a long video. A clip that still would
+    run into the next line, or past the end of the video, is cut short there.
+    Returns one dict per clip, in the same order: start, play (seconds that will be heard), shift, cut.
+    """
+    max_drift = MAX_DRIFT if max_drift is None else max_drift
+    gap = CLIP_GAP if gap is None else gap
+    order = sorted(range(len(clips)), key=lambda i: clips[i]["start"])
+    starts, cursor = {}, 0.0
+    for i in order:
+        want = clips[i]["start"]
+        starts[i] = min(max(want, cursor), want + max_drift)
+        cursor = starts[i] + clips[i]["duration"] + gap
+
+    placed = [None] * len(clips)
+    for pos, i in enumerate(order):
+        start = starts[i]
+        limit = total_duration - start
+        if pos + 1 < len(order):
+            limit = min(limit, starts[order[pos + 1]] - gap - start)
+        play = max(0.0, min(clips[i]["duration"], limit))
+        placed[i] = {"start": start, "play": play, "shift": start - clips[i]["start"],
+                     "cut": max(0.0, clips[i]["duration"] - play)}
+    return placed
+
+
+def trim_with_fade(src_path: str, dst_path: str, seconds: float, fade: float = 0.12):
+    """Keep the first `seconds` of a clip and fade its end, so a cut never clicks."""
+    fade = min(fade, seconds / 2)
+    _run(["ffmpeg", "-y", "-hide_banner", "-i", src_path, "-t", f"{seconds:.3f}",
+          "-af", f"afade=t=out:st={max(0.0, seconds - fade):.3f}:d={fade:.3f}", dst_path])
 
 
 def _mix_batch(segment_batch: list, total_duration_seconds: float, output_path: str, base_track_path: str | None = None):

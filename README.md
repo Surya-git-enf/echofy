@@ -167,8 +167,11 @@ The shape Gemini returns (the prompt contains a longer worked example, with an i
 
 ### Keeping the dub on the timeline
 
-- Every line starts at its detected start time. The audio track is padded to the full video length.
+- Speech is found in stretches of at most about 10 seconds ([`stt_service.py`](stt_service.py) splits longer ones at pauses), so each dubbed line is tied to a short, accurate window of the video.
+- A line starts at its detected start time and never earlier. The audio track is padded to the full video length.
 - A line that is too long for its slot is first **re-recorded faster** through Vachana's `speed` parameter (maximum 1.15, the documented limit). Only if it is still too long is the finished audio sped up, by at most 1.35 times. Each segment in the run output records its `tts_speed`, `speedup` and `slot_seconds`.
+- A line that is **still** too long after the fastest allowed speech is rewritten shorter by Gemini (`shorten_lines`, one text-only call) and recorded again. The new take is kept only if it really is shorter.
+- A final scheduler (`video_service.schedule_clips`) places every clip. A line waits for the one before it to finish, but starts at most 1.2 seconds late, so the dub falls back into step at the next pause instead of drifting through a long video. A clip that would still run into the next line or past the end is cut with a short fade. The run output records `timing` (rewritten, shifted and cut lines, largest shift); each segment keeps `original_start` and the played `start`.
 - Emotion sets a default speed (for example 0.90 for sad, 1.10 for shouting), always inside 0.85 to 1.15.
 - Gemini's own timestamps are not used for placement. Gnani's speech detection is more precise, so Gemini only splits a line inside its span when it hears a speaker change.
 

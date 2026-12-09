@@ -47,6 +47,7 @@ REAL_GENERATE_SPEECH = tts_service.generate_speech  # before any test swaps in t
 REAL_TRANSCRIBE = gemini_service.transcribe_and_translate
 REAL_TRANSCRIBE_AUDIO = stt_service.transcribe_audio
 REAL_ADAPT = gemini_service.adapt_dialogue
+REAL_SHORTEN = gemini_service.shorten_lines
 INPUT = os.path.join(ROOT, "test", "input", "input.mp4")
 TELUGU = ["ఏంటి ఇది?", "నేను చెప్తున్నా కదా, వినరా!", "అబ్బా, ఇంకెంత సేపు రా బాబు", "సరే సరే, పద వెళ్దాం",
           "ఇక్కడ ఎవరో ఉన్నారు, జాగ్రత్త", "హహ్హా, నేను చూసుకుంటా లే", "ఏమైనా సరే, ఆగను నేను", "చాలు చాలు, అర్థమైంది"]
@@ -473,7 +474,8 @@ def test_pipeline_uses_gnani_transcription_by_default():
         voice_casting.edge_voice_pool = lambda lang: {"male": ["te-IN-MohanNeural"], "female": ["te-IN-ShrutiNeural"]}
         result = pipeline.process_video(INPUT, "telugu", "edge", work)
         assert calls["adapt"] == (8, "Telugu") and calls["stt"] > 0
-        assert [round(s["start"], 2) for s in result["segments"]] == [round(l["start"], 2) for l in lines]
+        assert [round(s["original_start"], 2) for s in result["segments"]] == [round(l["start"], 2) for l in lines]
+        assert all(s["start"] >= s["original_start"] - 1e-9 for s in result["segments"])  # a line never plays early
         assert len({s["speaker"] for s in result["segments"]}) == 5
 
         # a video with no recognised speech stops with a clear message instead of dubbing silence
@@ -632,6 +634,99 @@ def test_gemini_gets_a_video_and_long_gnani_lines_are_re_recorded_faster():
         os.environ.pop("GEMINI_VISION", None)
         shutil.rmtree(work, ignore_errors=True)
         shutil.rmtree(audio_dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------------------------
+# Timing on long videos: scheduler, shortening, no overlap, no drift
+# ---------------------------------------------------------------------------------------------
+def test_scheduler_never_overlaps_and_recovers_from_drift():
+    # five lines, each 3.0 s long, wanted every 2.0 s: they cannot all fit and must not pile up
+    clips = [{"start": i * 2.0, "duration": 3.0} for i in range(5)]
+    placed = video_service.schedule_clips(clips, total_duration=30.0)
+    for c, p in zip(clips, placed):
+        assert p["start"] >= c["start"] - 1e-9, "a line never starts before the original did"
+        assert p["shift"] <= video_service.MAX_DRIFT + 1e-9, "drift is capped"
+    for a, b in zip(placed, placed[1:]):
+        assert a["start"] + a["play"] <= b["start"] + 1e-9, "no two lines overlap"
+    assert any(p["cut"] > 0 for p in placed), "with the drift cap hit, the surplus is cut instead of overlapping"
+
+    # a pause in the original lets the dub catch up: the line after a long gap is back on time
+    clips = [{"start": 0.0, "duration": 3.0}, {"start": 2.0, "duration": 1.0}, {"start": 20.0, "duration": 1.0}]
+    placed = video_service.schedule_clips(clips, total_duration=30.0)
+    assert round(placed[1]["start"], 2) == round(3.0 + video_service.CLIP_GAP, 2)
+    assert placed[2]["start"] == 20.0 and placed[2]["shift"] == 0.0
+
+    # nothing plays past the end of the video, and an empty or single-line video is fine
+    placed = video_service.schedule_clips([{"start": 9.0, "duration": 4.0}], total_duration=10.0)
+    assert round(placed[0]["play"], 2) == 1.0 and round(placed[0]["cut"], 2) == 3.0
+    assert video_service.schedule_clips([], 10.0) == []
+
+
+def test_shorten_lines_keeps_only_usable_shorter_text():
+    calls, restore = _fake_gemini([{"lines": [
+        {"id": 3, "text": "<sigh> చాలు, వెళ్దాం"},                          # shorter: kept
+        {"id": 4, "text": "<sigh>"},                                          # tag only: rejected
+        {"id": 5, "text": "ఇది చాలా చాలా చాలా చాలా పెద్ద వాక్యం అసలు"},      # not shorter: rejected
+    ]}])
+    try:
+        items = [
+            {"id": 3, "text": "అయ్యో చాలు ఇంక మనం ఇక్కడ నుంచి వెళ్దాం పద", "seconds": 1.5, "needed": 3.0},
+            {"id": 4, "text": "నువ్వు ఎక్కడికి వెళ్తున్నావు", "seconds": 1.5, "needed": 2.5},
+            {"id": 5, "text": "ఇది పెద్ద వాక్యం", "seconds": 1.0, "needed": 2.0},
+        ]
+        out = gemini_service.shorten_lines(items, "Telugu", ["Tiger"])
+        assert out == {3: "<sigh> చాలు, వెళ్దాం"}, out
+        assert "Tiger" in calls[0][0] and "at most" in calls[0][0] and "Telugu" in calls[0][0]
+        assert gemini_service.shorten_lines([], "Telugu") == {}
+    finally:
+        restore()
+
+
+def test_long_lines_are_rewritten_shorter_and_the_timeline_has_no_overlap():
+    work = tempfile.mkdtemp()
+    try:
+        os.environ.pop("TRANSCRIBE_ENGINE", None)
+        os.environ.pop("GEMINI_VISION", None)
+        # six lines with slots of about 1.5 s; the text is long, so the fake voice needs well over 2 s even at the fastest allowed speech
+        lines = [{"id": i, "start": 0.3 + i * 1.5, "end": 1.5 + i * 1.5, "text": f"source {i}"} for i in range(6)]
+        long_text = "అయ్యో నువ్వు ఇలా చేస్తావని నేను అసలు అనుకోలేదు రా బాబు, ఇంత పెద్ద తప్పు చేస్తావని కలలో కూడా ఊహించలేదు"
+        asked = {}
+        stt_service.transcribe_audio = lambda *a, **k: lines
+        gemini_service.adapt_dialogue = lambda src, media, label, total: gemini_service.build_script_from_lines(src, {
+            "characters": CHARACTERS,
+            "lines": [{"id": l["id"], "speaker": CHARACTERS[l["id"] % 5]["id"], "emotion": "neutral", "text": long_text} for l in src]}, total)
+
+        def fake_shorten(items, label, keep_terms=None):
+            asked["items"] = items
+            return {it["id"]: "సరే సరే" for it in items if it["id"] % 2 == 0}  # only the even lines get a shorter version
+
+        gemini_service.shorten_lines = fake_shorten
+        tts_service.generate_speech = fake_tts
+        voice_casting.edge_voice_pool = lambda lang: {"male": ["te-IN-MohanNeural"], "female": ["te-IN-ShrutiNeural"]}
+        result = pipeline.process_video(INPUT, "telugu", "edge", work)
+
+        segs = result["segments"]
+        assert len(asked["items"]) == 6 and all(it["seconds"] < it["needed"] for it in asked["items"])
+        assert [s["rewritten"] for s in segs] == [True, False, True, False, True, False]
+        assert all(s["translated_text"] == "సరే సరే" for s in segs if s["rewritten"])
+        # the played timeline never overlaps and no line starts before its source did
+        for a, b in zip(segs, segs[1:]):
+            assert a["start"] + a["dubbed_duration"] <= b["start"] + 1e-6, (a["index"], a["start"], a["dubbed_duration"], b["start"])
+        assert all(s["start"] >= s["original_start"] - 1e-9 and s["start"] - s["original_start"] <= video_service.MAX_DRIFT + 1e-9 for s in segs)
+        t = result["timing"]
+        assert t["lines"] == 6 and t["rewritten_lines"] == 3 and t["max_shift_seconds"] <= video_service.MAX_DRIFT + 1e-9
+
+        # if the shortening call fails, the dub still completes and the scheduler keeps it tidy
+        def broken(*a, **k):
+            raise RuntimeError("Gemini is down")
+        gemini_service.shorten_lines = broken
+        again = pipeline.process_video(INPUT, "telugu", "edge", tempfile.mkdtemp())
+        assert again["timing"]["rewritten_lines"] == 0
+        for a, b in zip(again["segments"], again["segments"][1:]):
+            assert a["start"] + a["dubbed_duration"] <= b["start"] + 1e-6
+    finally:
+        gemini_service.shorten_lines = REAL_SHORTEN
+        shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == "__main__":

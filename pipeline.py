@@ -132,7 +132,7 @@ def process_video(local_video_path: str, target_language: str, voice_engine: str
     for i, seg in enumerate(segments):
         seg["slot_seconds"] = _time_slot(segments, i, total_duration)
         seg.update(index=i, rewritten=False, **speak_and_fit(i, seg["translated_text"]))
-        progress("Generating dubbed speech", min(62, int(45 + 17 * (i + 1) / len(segments))))
+        progress(f"Recording voices: line {i + 1} of {len(segments)}", min(62, int(45 + 17 * (i + 1) / len(segments))))
 
     # Lines that still do not fit after the fastest allowed speech are rewritten shorter, the way a
     # studio dubber would, and recorded again. The new take is kept only if it really is shorter.
@@ -153,7 +153,7 @@ def process_video(local_video_path: str, target_language: str, voice_engine: str
             if take["dubbed_duration"] < segments[i]["dubbed_duration"]:
                 segments[i].update(take, rewritten=True)
                 segments[i]["translated_text"] = text
-        progress("Generating dubbed speech", 70)
+        progress(f"Recording voices: line {len(segments)} of {len(segments)}", 70)
 
     # Place every clip on the timeline: never early, never overlapping, never drifting far from the original.
     placed = video_service.schedule_clips(

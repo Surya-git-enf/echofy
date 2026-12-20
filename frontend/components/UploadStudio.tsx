@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { absoluteUrl, getJob, MAX_UPLOAD_BYTES, readDuration, startDub, warmUp } from "@/lib/api";
-import { costFor, CREDITS_PER_MINUTE, refund, spend, useCredits } from "@/lib/credits";
+import { costFor, refund, spend, toMinutes, useCredits } from "@/lib/credits";
 import { scrollToTarget } from "@/lib/smoothScroll";
 import EqualizerLoader from "./EqualizerLoader";
 import LanguageSelect from "./LanguageSelect";
@@ -45,6 +45,19 @@ function useSmoothProgress(real: number, active: boolean, key: string) {
   }, [active]);
   return shown;
 }
+
+// The dub runs in these steps, in order. The server's progress number says which one is current.
+const STEPS = [
+  "Upload your video",
+  "Extract the audio and split the voices from the music",
+  "Listen and transcribe, in short pieces",
+  "Write the dub in your language",
+  "Record each voice, line by line",
+  "Mix with your original music",
+  "Merge into your video",
+];
+const STEP_STARTS = [30, 38, 45, 71, 88]; // server progress where steps 2..6 begin (step 1 is everything before 30)
+const currentStep = (progress: number) => 1 + STEP_STARTS.filter((n) => progress >= n).length;
 
 type Phase =
   | { kind: "idle"; error?: string }
@@ -197,13 +210,18 @@ export default function UploadStudio() {
           <div className="ready">
             <p className="file" title={phase.file.name}>{phase.file.name}</p>
             <p className="note">{fmtTime(phase.seconds)} long · {(phase.file.size / 1048576).toFixed(1)} MB</p>
+            {phase.seconds > 60 && (
+              <p className="note">
+                Long video: it is dubbed step by step, in short pieces of about 10 seconds of speech. You can follow each step once it starts.
+              </p>
+            )}
             <LanguageSelect value={language} onChange={setLanguage} disabled={short} />
             <p className="note">Speakers are detected automatically, and each gets their own voice.</p>
             <button type="button" className="btn-grad" onClick={start} disabled={short}>let&rsquo;s dub it</button>
             <p className="note">
               {short
-                ? `You have ${credits} credits and this video needs ${cost}.`
-                : `${cost} credits (${CREDITS_PER_MINUTE} per minute). You have ${credits}.`}
+                ? `You have ${toMinutes(credits)} min and this video needs ${toMinutes(cost)} min.`
+                : `This video uses ${toMinutes(cost)} min (${cost} credits, 1 per second). You have ${toMinutes(credits)} min.`}
             </p>
             <button type="button" className="link" onClick={reset}>Choose another video</button>
           </div>
@@ -215,6 +233,17 @@ export default function UploadStudio() {
               ? <EqualizerLoader phrases={PHRASES} progress={pct / 100} showPercent />
               : <EqualizerLoader caption={phase.kind === "uploading" && phase.waking ? "Waking the studio..." : "Uploading your video..."} progress={pct / 100} showPercent />}
             <p className="note" role="status">{stageText}</p>
+            <ol className="steps">
+              {STEPS.map((label, i) => {
+                const now = phase.kind === "uploading" ? 0 : currentStep(phase.progress);
+                return (
+                  <li key={label} className={i < now ? "done" : i === now ? "now" : ""}>
+                    {label}
+                    {i === now && phase.kind === "processing" && <small>{phase.stage}</small>}
+                  </li>
+                );
+              })}
+            </ol>
           </div>
         )}
 

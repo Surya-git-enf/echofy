@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { useCredits } from "@/lib/credits";
+import { toMinutes, useCredits } from "@/lib/credits";
 import { scrollToTarget } from "@/lib/smoothScroll";
 
 const LINKS = [
@@ -47,7 +47,7 @@ export default function Navbar() {
         ))}
       </nav>
       <div className="nav-credits" aria-live="polite">
-        <strong>{credits}</strong> credits
+        <strong>{toMinutes(credits)}</strong> min left
       </div>
     </header>
   );

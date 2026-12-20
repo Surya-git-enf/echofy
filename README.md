@@ -263,6 +263,7 @@ Results go to `test/outputs/<input>__<language>/` and are scored by the quality 
 | `GEMINI_API_KEY` | always | Dialogue adaptation, speakers, emotions, quality judge |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | always | Storage and job state |
 | `STEMSPLIT_API_KEY` | always | Vocal separation (without it the FFmpeg fallback background is used) |
+| `COLAB_STEM_URL`, `COLAB_STEM_KEY` | optional | Demucs stem server from `colab/echofy_stem_server.ipynb`, tried before stemsplit.io. The key must match the notebook's `STEM_API_KEY` secret |
 | `GNANI_API_KEY` | always (speech-to-text) and engine `gnani` (default, TTS) | Gnani Vachana STT and TTS |
 | `GNANI_STT_LANGUAGE` | optional | Source language codes for STT, default `en-IN,hi-IN,te-IN,ta-IN` |
 | `TRANSCRIBE_ENGINE` | optional | `gnani` (default) or `gemini` to let Gemini transcribe |
@@ -336,7 +337,7 @@ A single Next.js page in [`frontend/`](frontend), built around one idea: the pag
 
 - **Hero.** A scroll-scrubbed sequence of 300 frames drawn on a canvas, as on Apple's product pages. On portrait phones the whole frame is shown with a tagline above it.
 - **Scratch card.** At the end of the hero a glitter card appears once. Scratch it and 100 credits are added. The flag is kept in the browser, so it never reappears.
-- **Upload.** Drop an MP4, pick a language from chips written in their own scripts (हिन्दी, తెలుగు, தமிழ்…), press **let's dub it**. Cost is 2 credits per started minute.
+- **Upload.** Drop an MP4, pick a language from chips written in their own scripts (हिन्दी, తెలుగు, தமிழ்…), press **let's dub it**. The site reads the video length first and debits 1 credit per second after the upload succeeds (refunded if the dub fails). Balance is shown in minutes (credits / 60). 100 credits = Rs 50, so Rs 30 per minute. Progress is shown as seven steps; speech is dubbed in pieces of about 10 seconds.
 - **Loading.** Equaliser bars with the Echofy echo curves in the middle, and rotating status lines while the backend job runs.
 - **Result.** The dubbed video appears under the card with a download button.
 - **Studio and showcase.** Three 3D cards (voice styles, dub moods, language vibes) and a draggable 3D spiral of vertical sample dubs that play on hover.

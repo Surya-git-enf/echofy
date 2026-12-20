@@ -2,6 +2,9 @@
 import { useSyncExternalStore } from "react";
 
 /**
+ * 1 credit = 1 second of video, so the stored balance is a number of seconds and the screen
+ * shows balance / 60 as minutes. Price: 100 credits = Rs 50, so Rs 30 per minute per language.
+ *
  * Credits live in the browser (localStorage) until accounts exist, so clearing site
  * data or using incognito grants a new welcome card. Move the balance to the server
  * before charging money.
@@ -9,7 +12,7 @@ import { useSyncExternalStore } from "react";
 const BALANCE_KEY = "echofy.credits.v1";
 const WELCOME_KEY = "echofy.welcome.v1";
 export const WELCOME_CREDITS = 100;
-export const CREDITS_PER_MINUTE = 2;
+export const CREDITS_PER_SECOND = 1;
 
 const listeners = new Set<() => void>();
 let memory = 0;
@@ -43,7 +46,11 @@ export function claimWelcome(): boolean {
   return true;
 }
 
-export const costFor = (seconds: number) => Math.max(1, Math.ceil(seconds / 60)) * CREDITS_PER_MINUTE;
+/** Credits taken for a video: its length in whole seconds, at least 1. */
+export const costFor = (seconds: number) => Math.max(1, Math.ceil(seconds * CREDITS_PER_SECOND));
+
+/** Credits (seconds) shown as minutes, one decimal: 100 -> "1.7", 600 -> "10". */
+export const toMinutes = (credits: number) => String(Math.round((credits / 60) * 10) / 10);
 
 export function spend(n: number): boolean {
   const bal = read();

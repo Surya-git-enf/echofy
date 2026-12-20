@@ -729,6 +729,49 @@ def test_long_lines_are_rewritten_shorter_and_the_timeline_has_no_overlap():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def test_colab_engine_is_tried_first_and_falls_back_to_the_next_engine():
+    work = tempfile.mkdtemp()
+    audio = os.path.join(work, "a.wav")
+    open(audio, "wb").write(b"x")
+    real_colab, real_stem = video_service.separate_vocals_colab, video_service.separate_vocals_stemsplit
+    calls = []
+
+    def fake(name, fail):
+        def run(path, wd):
+            calls.append(name)
+            if fail:
+                raise RuntimeError("down")
+            v, b = os.path.join(wd, f"{name}_v.wav"), os.path.join(wd, f"{name}_b.wav")
+            open(v, "wb").write(b"v")
+            open(b, "wb").write(b"b")
+            return v, b
+        return run
+
+    old_url, old_cache = os.environ.get("COLAB_STEM_URL"), os.environ.pop("STEM_CACHE_DIR", None)
+    try:
+        os.environ["COLAB_STEM_URL"] = "http://colab.invalid"
+        video_service.separate_vocals_colab = fake("colab", False)
+        video_service.separate_vocals_stemsplit = fake("stem", False)
+        assert video_service.separate_vocals(audio, work)[2] == "colab-demucs" and calls == ["colab"]
+
+        calls.clear()
+        video_service.separate_vocals_colab = fake("colab", True)
+        assert video_service.separate_vocals(audio, work)[2] == "stemsplit" and calls == ["colab", "stem"]
+
+        calls.clear()
+        del os.environ["COLAB_STEM_URL"]
+        assert video_service.separate_vocals(audio, work)[2] == "stemsplit" and calls == ["stem"]
+    finally:
+        video_service.separate_vocals_colab, video_service.separate_vocals_stemsplit = real_colab, real_stem
+        if old_url is not None:
+            os.environ["COLAB_STEM_URL"] = old_url
+        else:
+            os.environ.pop("COLAB_STEM_URL", None)
+        if old_cache is not None:
+            os.environ["STEM_CACHE_DIR"] = old_cache
+        shutil.rmtree(work, ignore_errors=True)
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

@@ -1,5 +1,6 @@
 # -> video_service.py
 import hashlib
+import io
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import tempfile
 import requests
 import time
 import uuid
+import zipfile
 import supabase_service
 
 BATCH_SIZE = 25  # max simultaneous ffmpeg inputs per mix pass — keeps command size/memory sane
@@ -363,13 +365,39 @@ def _ffmpeg_background(audio_path: str, work_dir: str) -> tuple:
     return background_path, "ffmpeg-attenuated-original"
 
 
+def separate_vocals_colab(audio_path: str, work_dir: str) -> tuple:
+    """
+    Separate vocals with the Demucs server in colab/echofy_stem_server.ipynb (exposed through ngrok).
+    Returns (vocals_path, background_path). Needs COLAB_STEM_URL; COLAB_STEM_KEY must match the
+    notebook's STEM_API_KEY.
+    """
+    base_url = os.getenv("COLAB_STEM_URL")
+    if not base_url:
+        raise RuntimeError("COLAB_STEM_URL is not set.")
+    headers = {"X-API-Key": os.getenv("COLAB_STEM_KEY", ""), "ngrok-skip-browser-warning": "true"}
+    with open(audio_path, "rb") as f:
+        response = requests.post(base_url.rstrip("/") + "/separate", headers=headers,
+                                 files={"audio": ("audio.wav", f, "audio/wav")}, timeout=600)
+    if not response.ok:
+        raise RuntimeError(f"Colab stem server failed ({response.status_code}): {response.text[:300]}")
+
+    vocals_path = os.path.join(work_dir, "vocals_colab.wav")
+    background_path = os.path.join(work_dir, "background_colab.wav")
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        for member, target in (("vocals.wav", vocals_path), ("background.wav", background_path)):
+            with open(target, "wb") as out:
+                out.write(archive.read(member))
+    return vocals_path, background_path
+
+
 def separate_vocals(audio_path: str, work_dir: str, cache_dir: str = None) -> tuple:
     """
     Split the soundtrack into vocals and background. Returns (vocals_path, background_path, method).
 
-    Uses stemsplit.io (real AI separation). Results can be cached by audio hash in cache_dir
-    (or STEM_CACHE_DIR) so repeated test runs do not use up stemsplit minutes. If the API is
-    unavailable a basic FFmpeg fallback still produces a background track (vocals_path is None).
+    Tries the Colab Demucs server first when COLAB_STEM_URL is set, then stemsplit.io (real AI
+    separation). Results can be cached by audio hash in cache_dir (or STEM_CACHE_DIR) so repeated
+    test runs do not repeat the separation. If every engine is unavailable a basic FFmpeg fallback
+    still produces a background track (vocals_path is None).
     """
     cache_dir = cache_dir or os.getenv("STEM_CACHE_DIR")
     key = _sha1_of_file(audio_path) if cache_dir else None
@@ -384,17 +412,24 @@ def separate_vocals(audio_path: str, work_dir: str, cache_dir: str = None) -> tu
             shutil.copy(cached_background, background_out)
             return vocals_out, background_out, "stemsplit-cache"
 
-    try:
-        vocals_path, background_path = separate_vocals_stemsplit(audio_path, work_dir)
+    engines = [("stemsplit", separate_vocals_stemsplit)]
+    if os.getenv("COLAB_STEM_URL"):
+        engines.insert(0, ("colab-demucs", separate_vocals_colab))
+    for method, engine in engines:
+        try:
+            vocals_path, background_path = engine(audio_path, work_dir)
+        except Exception as e:  # noqa: BLE001
+            print(f"[video_service] {method} separation failed: {e}")
+            continue
         if cache_dir:
             os.makedirs(cache_dir, exist_ok=True)
             shutil.copy(vocals_path, cached_vocals)
             shutil.copy(background_path, cached_background)
-        return vocals_path, background_path, "stemsplit"
-    except Exception as e:  # noqa: BLE001
-        print(f"[video_service] stemsplit.io separation failed: {e}. Using the FFmpeg fallback background.")
-        background_path, method = _ffmpeg_background(audio_path, work_dir)
-        return None, background_path, method
+        return vocals_path, background_path, method
+
+    print("[video_service] Using the FFmpeg fallback background.")
+    background_path, method = _ffmpeg_background(audio_path, work_dir)
+    return None, background_path, method
 
 
 def measure_lufs(path: str) -> float:

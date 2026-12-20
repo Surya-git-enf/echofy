@@ -186,8 +186,8 @@ def evaluate_run(run_dir: str, use_judge: bool = True) -> dict:
     gaps = ~speech
 
     # 4. the original background is really in the mix, and it came from real separation
-    checks.append(check("vocals_separated", run["separation_method"] in ("stemsplit", "stemsplit-cache"), run["separation_method"],
-                        "anything else means the FFmpeg fallback ran and the original dialogue bleeds under the dub; check STEMSPLIT_API_KEY, Supabase staging and the stemsplit.io response"))
+    checks.append(check("vocals_separated", run["separation_method"] in ("stemsplit", "stemsplit-cache", "colab-demucs"), run["separation_method"],
+                        "anything else means the FFmpeg fallback ran and the original dialogue bleeds under the dub; check COLAB_STEM_URL / COLAB_STEM_KEY, STEMSPLIT_API_KEY, Supabase staging and the stemsplit.io response"))
     bg_all = rms_db(bg)
     checks.append(check("background_present", bg_all >= gate["background_min_rms_dbfs"], round(bg_all, 1),
                         f"background level in the mix must be >= {gate['background_min_rms_dbfs']} dBFS (silence = music was lost); stems: {run['separation_method']}"))

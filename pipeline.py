@@ -1,4 +1,5 @@
 # -> pipeline.py
+import json
 import os
 import shutil
 import traceback
@@ -19,13 +20,17 @@ def _noop_progress(stage: str, progress: int):
     pass
 
 
+SLOT_STRETCH = 1.2  # a dubbed line may run this much longer than the original speech, if the gap allows
+LEAD_IN_SECONDS = 0.08  # lips open just before the sound, so a line is placed this much earlier
+
+
 def _time_slot(segments: list, index: int, total_duration: float) -> float:
     """Seconds a line may occupy: its own span, stretched into the following gap (never into the next line)."""
     seg = segments[index]
     own = seg["end"] - seg["start"]
     later_starts = [s["start"] for s in segments[index + 1:] if s["start"] > seg["start"]]
     room = (min(later_starts) if later_starts else total_duration) - seg["start"] - 0.05
-    return max(own, min(room, own * 1.5))
+    return max(own, min(room, own * SLOT_STRETCH))
 
 
 # A Gnani line that needs more than this speed-up is spoken faster (up to the engine's 1.15) and
@@ -33,6 +38,27 @@ def _time_slot(segments: list, index: int, total_duration: float) -> float:
 REFIT_THRESHOLD = 1.12
 # A line that is still this much longer than its slot after the fastest allowed speech is rewritten shorter.
 OVERRUN_TOLERANCE = 0.15
+
+
+def debug_summary(result: dict) -> dict:
+    """What a person needs to diagnose a dub: engine used, cast, and per-line timing. Pure function."""
+    counts = {}
+    for seg in result["segments"]:
+        counts[seg["speaker"]] = counts.get(seg["speaker"], 0) + 1
+    warnings = []
+    if not str(result.get("separation_method", "")).startswith(("stemsplit", "colab")):
+        warnings.append("vocals were not separated cleanly; line timing may be off")
+    if len(result["cast"]) < 2 and len(result["segments"]) > 3:
+        warnings.append("only one character was found for a scene with several lines")
+    return {
+        "separation_method": result.get("separation_method"),
+        "cast": {k: {"voice": v.get("voice_id"), "gender": v.get("gender"), "lines": counts.get(k, 0)}
+                 for k, v in result["cast"].items()},
+        "timing": result["timing"],
+        "lines": [{"i": s["index"], "speaker": s["speaker"], "src": [round(s.get("original_start", s["start"]), 2), round(s["end"], 2)],
+                   "play": round(s["start"], 2), "shift": round(s.get("shift_seconds", 0.0), 2)} for s in result["segments"]],
+        "warnings": warnings,
+    }
 
 
 def _vision_input(local_video_path: str, audio_path: str, work_dir: str) -> str:
@@ -157,7 +183,7 @@ def process_video(local_video_path: str, target_language: str, voice_engine: str
 
     # Place every clip on the timeline: never early, never overlapping, never drifting far from the original.
     placed = video_service.schedule_clips(
-        [{"start": s["start"], "duration": s["dubbed_duration"]} for s in segments], total_duration)
+        [{"start": max(0.0, s["start"] - LEAD_IN_SECONDS), "duration": s["dubbed_duration"]} for s in segments], total_duration)
     segment_files = []
     for seg, spot in zip(segments, placed):
         path = seg["fit_path"]
@@ -233,6 +259,7 @@ def run_pipeline(job_id: str, video_bucket_path: str, target_language: str, voic
             supabase_service.update_dubbing_job(job_id, stage=stage, progress=progress)
 
         result = process_video(local_video_path, target_language, voice_engine, job_tmp, on_progress=on_progress)
+        print(f"[pipeline] job {job_id} debug: {json.dumps(debug_summary(result), ensure_ascii=False)}")
         supabase_service.update_dubbing_job(job_id, from_language=result.get("detected_source_language"))
 
         segment_rows = []

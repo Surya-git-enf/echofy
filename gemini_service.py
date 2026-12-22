@@ -131,6 +131,7 @@ def normalise_script(data: dict, total_duration: float) -> dict:
         }
 
     segments = []
+    last_speaker = next(iter(characters), "speaker_1")
     for raw in data["segments"]:
         if not isinstance(raw, dict):
             continue
@@ -144,7 +145,9 @@ def normalise_script(data: dict, total_duration: float) -> dict:
             end = min(end, total_duration)
         if end <= start:
             end = min(start + 1.0, total_duration) if total_duration else start + 1.0
-        speaker = str(raw.get("speaker") or "speaker_1").strip() or "speaker_1"
+        # A line with no speaker belongs to whoever spoke before it, not to a default character.
+        speaker = str(raw.get("speaker") or "").strip() or last_speaker
+        last_speaker = speaker
         if speaker not in characters:
             characters[speaker] = {"id": speaker, "name_guess": "", "gender": "neutral", "age_group": "adult",
                                    "archetype": "default", "voice_description": ""}
@@ -406,6 +409,34 @@ def find_name_violations(source_lines: list, data: dict) -> list:
     return bad
 
 
+SNAP_SECONDS = 2.0  # a guessed speaker change is moved to a real pause only if one is this close
+
+
+def _snap_to_pauses(times: list, src: dict) -> list:
+    """
+    Move each boundary between two split parts onto the nearest real pause in the audio, so the
+    next speaker starts when the previous one actually stops. Gemini's own times only choose which
+    pause. Parts without a close pause keep their time. `times` is [(start, end)] in order.
+    """
+    pauses = sorted(tuple(p) for p in (src.get("pauses") or []))
+    if len(times) < 2 or not pauses:
+        return times
+    starts, ends, used = [t[0] for t in times], [t[1] for t in times], set()
+    for k in range(len(times) - 1):
+        guess = (ends[k] + starts[k + 1]) / 2
+        free = [(abs((a + b) / 2 - guess), i) for i, (a, b) in enumerate(pauses) if i not in used]
+        if not free:
+            break
+        gap, i = min(free)
+        a, b = pauses[i]
+        lo = starts[k] + MIN_PART_SECONDS
+        hi = ends[k + 1] - MIN_PART_SECONDS
+        if gap <= SNAP_SECONDS and a >= lo and b <= hi and (k == 0 or a >= ends[k - 1]):
+            used.add(i)
+            ends[k], starts[k + 1] = round(a, 3), round(b, 3)
+    return list(zip(starts, ends))
+
+
 def _clamp_parts(entries: list, src: dict) -> list:
     """Times for each part of one source line, always inside the source span and in order."""
     span = src["end"] - src["start"]
@@ -427,7 +458,7 @@ def _clamp_parts(entries: list, src: dict) -> list:
             t = min(src["end"], s + MIN_PART_SECONDS)
         out.append((round(s, 3), round(t, 3)))
         cursor = t
-    return out
+    return _snap_to_pauses(out, src)
 
 
 def build_script_from_lines(source_lines: list, data: dict, total_duration: float) -> dict:

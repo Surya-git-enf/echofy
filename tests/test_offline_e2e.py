@@ -475,7 +475,7 @@ def test_pipeline_uses_gnani_transcription_by_default():
         result = pipeline.process_video(INPUT, "telugu", "edge", work)
         assert calls["adapt"] == (8, "Telugu") and calls["stt"] > 0
         assert [round(s["original_start"], 2) for s in result["segments"]] == [round(l["start"], 2) for l in lines]
-        assert all(s["start"] >= s["original_start"] - 1e-9 for s in result["segments"])  # a line never plays early
+        assert all(s["start"] >= s["original_start"] - pipeline.LEAD_IN_SECONDS - 1e-9 for s in result["segments"])  # never earlier than the lip lead-in
         assert len({s["speaker"] for s in result["segments"]}) == 5
 
         # a video with no recognised speech stops with a clear message instead of dubbing silence
@@ -653,7 +653,7 @@ def test_scheduler_never_overlaps_and_recovers_from_drift():
     # a pause in the original lets the dub catch up: the line after a long gap is back on time
     clips = [{"start": 0.0, "duration": 3.0}, {"start": 2.0, "duration": 1.0}, {"start": 20.0, "duration": 1.0}]
     placed = video_service.schedule_clips(clips, total_duration=30.0)
-    assert round(placed[1]["start"], 2) == round(3.0 + video_service.CLIP_GAP, 2)
+    assert round(placed[1]["start"], 2) == round(min(3.0 + video_service.CLIP_GAP, 2.0 + video_service.MAX_DRIFT), 2)
     assert placed[2]["start"] == 20.0 and placed[2]["shift"] == 0.0
 
     # nothing plays past the end of the video, and an empty or single-line video is fine
@@ -712,7 +712,7 @@ def test_long_lines_are_rewritten_shorter_and_the_timeline_has_no_overlap():
         # the played timeline never overlaps and no line starts before its source did
         for a, b in zip(segs, segs[1:]):
             assert a["start"] + a["dubbed_duration"] <= b["start"] + 1e-6, (a["index"], a["start"], a["dubbed_duration"], b["start"])
-        assert all(s["start"] >= s["original_start"] - 1e-9 and s["start"] - s["original_start"] <= video_service.MAX_DRIFT + 1e-9 for s in segs)
+        assert all(s["start"] >= s["original_start"] - pipeline.LEAD_IN_SECONDS - 1e-9 and s["start"] - s["original_start"] <= video_service.MAX_DRIFT + 1e-9 for s in segs)
         t = result["timing"]
         assert t["lines"] == 6 and t["rewritten_lines"] == 3 and t["max_shift_seconds"] <= video_service.MAX_DRIFT + 1e-9
 
@@ -770,6 +770,40 @@ def test_colab_engine_is_tried_first_and_falls_back_to_the_next_engine():
         if old_cache is not None:
             os.environ["STEM_CACHE_DIR"] = old_cache
         shutil.rmtree(work, ignore_errors=True)
+
+
+def test_split_parts_snap_to_the_real_pause_between_speakers():
+    src = {"id": 0, "start": 10.0, "end": 14.0, "text": "x", "pauses": [[11.1, 11.3], [12.9, 13.1]]}
+    times = gemini_service._clamp_parts([{"start": 10.0, "end": 12.6}, {"start": 12.6, "end": 14.0}], src)
+    assert times == [(10.0, 12.9), (13.1, 14.0)], times
+    far = {"id": 0, "start": 10.0, "end": 14.0, "text": "x", "pauses": [[10.45, 10.55]]}
+    assert gemini_service._clamp_parts([{"start": 10.0, "end": 12.6}, {"start": 12.6, "end": 14.0}], far) == [(10.0, 12.6), (12.6, 14.0)]
+
+
+def test_a_line_without_a_speaker_keeps_the_previous_speaker():
+    data = {"characters": [{"id": "speaker_1", "gender": "male"}, {"id": "speaker_2", "gender": "male"}],
+            "segments": [{"start": 0, "end": 1, "speaker": "speaker_2", "translated_text": "a"},
+                         {"start": 1.5, "end": 2.5, "translated_text": "b"}]}
+    out = gemini_service.normalise_script(data, 10.0)
+    assert [s["speaker"] for s in out["segments"]] == ["speaker_2", "speaker_2"]
+
+
+def test_boys_of_one_gender_get_different_pitch_from_their_persona():
+    chars = [{"id": "a", "gender": "male", "age_group": "young", "archetype": "cool_hero", "voice_description": "deep, gruff"},
+             {"id": "b", "gender": "male", "age_group": "young", "archetype": "young_boy", "voice_description": "bright, boyish"},
+             {"id": "c", "gender": "male", "age_group": "young", "archetype": "default", "voice_description": ""}]
+    cast = voice_casting.build_cast(chars, "gnani", "hindi")
+    shifts = {k: v["pitch_semitones"] for k, v in cast.items()}
+    assert shifts["a"] < shifts["c"] < shifts["b"], shifts
+    assert len({v["voice_id"] for v in cast.values()}) == 3
+
+
+def test_debug_summary_warns_when_vocals_were_not_separated():
+    seg = {"index": 0, "speaker": "a", "start": 1.0, "end": 2.0, "original_start": 1.0, "shift_seconds": 0.0}
+    result = {"segments": [seg], "cast": {"a": {"voice_id": "v", "gender": "male"}}, "timing": {},
+              "separation_method": "ffmpeg-attenuated-original"}
+    info = pipeline.debug_summary(result)
+    assert info["warnings"] and info["cast"]["a"]["lines"] == 1
 
 
 if __name__ == "__main__":

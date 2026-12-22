@@ -16,7 +16,7 @@ import supabase_service
 BATCH_SIZE = 25  # max simultaneous ffmpeg inputs per mix pass — keeps command size/memory sane
 LOUDNESS_TARGET_LUFS = -17.0  # final mix target; the reference dub measures about -18.6 LUFS
 MAX_SPEEDUP = 1.35  # a dubbed line is sped up by at most this much to fit its time slot
-MAX_DRIFT = 1.2     # a line may start at most this many seconds after the original speech did
+MAX_DRIFT = 0.5     # a line may start at most this many seconds after the original speech did
 CLIP_GAP = 0.06     # breathing room kept between two dubbed lines
 BACKGROUND_GAIN_DB = -3.0  # background level before ducking; ducking then lowers it further under speech
 VOICE_TARGET_LUFS = -19.0  # dubbed dialogue is levelled to this before mixing so ducking behaves the same for every TTS engine

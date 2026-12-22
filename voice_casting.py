@@ -50,6 +50,23 @@ GNANI_V3_VOICES = {
     },
 }
 
+# Pitch offsets (semitones) that make characters of the same gender sound different even on stock voices.
+ARCHETYPE_SEMITONES = {"monster_deep": -3.0, "anime_villain": -2.0, "cool_hero": -1.0, "young_boy": 2.5, "mature_female": -0.5}
+LOW_WORDS = ("deep", "gruff", "low", "rough", "husky", "gravel", "growl", "stern", "calm and cool", "baritone")
+HIGH_WORDS = ("high", "boyish", "bright", "squeaky", "cheerful", "childish", "energetic", "excitable", "shrill")
+
+
+def persona_semitones(character: dict) -> float:
+    """Pitch offset from the character's archetype and Gemini's voice description. Pure function."""
+    offset = ARCHETYPE_SEMITONES.get(character.get("archetype") or "", 0.0)
+    text = str(character.get("voice_description") or "").lower()
+    if any(w in text for w in LOW_WORDS):
+        offset -= 1.5
+    if any(w in text for w in HIGH_WORDS):
+        offset += 1.5
+    return max(-4.0, min(4.0, offset))
+
+
 _edge_voice_cache = None
 
 
@@ -194,12 +211,15 @@ def build_cast(characters: list, engine: str, language_key: str, edge_pool: dict
                     ref_id = _least_used(candidates, usage)
                 if ref_id:
                     usage[ref_id] = usage.get(ref_id, 0) + 1
+            persona = persona_semitones(character)
             if ref_id and usage[ref_id] == 1:
-                semitones = 0.0  # a real, separately configured voice needs no shift on first use
+                # The first user of a voice keeps it as it is, apart from what the character itself calls for
+                # (deep, boyish, child...): stock voices of one gender are otherwise too alike.
+                semitones = max(-7.0, min(7.0, persona + AGE_SEMITONES[age]))
             else:
                 # A real voice used again, or one shared default voice: separate characters with a pitch shift.
                 nth = (usage[ref_id] - 1) if ref_id else index
-                base = 0.0 if ref_id else GENDER_SEMITONES[gender_pick] + AGE_SEMITONES[age]
+                base = persona + (AGE_SEMITONES[age] if ref_id else GENDER_SEMITONES[gender_pick] + AGE_SEMITONES[age])
                 step = 2.5 if ref_id else 1.5  # a reused real voice needs a clearly audible shift
                 semitones = base + (step * ((nth + 1) // 2)) * (1 if nth % 2 else -1)
                 semitones = max(-7.0, min(7.0, semitones))

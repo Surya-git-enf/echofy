@@ -27,6 +27,7 @@ MAX_CHUNK_SECONDS = 25.0   # hard cap per request, with margin
 TARGET_LINE_SECONDS = 10.0  # stretches longer than this are split again at quieter points
 MIN_SPEECH_SECONDS = 0.3
 PAD_SECONDS = 0.12
+PAUSE_NOISE_DB, PAUSE_MIN_SECONDS = -32, 0.12  # short pauses inside a line, where one speaker can hand over to another
 MAX_RETRIES = 4
 
 # (noise floor in dB, minimum pause in seconds), strictest first. Long stretches are retried looser.
@@ -90,6 +91,17 @@ def _refine(path: str, start: float, end: float, pass_index: int) -> list:
     for a, b in parts:
         out.extend(_refine(path, a, b, pass_index + 1))
     return out
+
+
+def inner_pauses(path: str, start: float, end: float) -> list:
+    """Short silences strictly inside a spoken stretch, as [begin, finish] seconds. Used to place speaker changes."""
+    if end - start < 1.2:
+        return []
+    try:
+        found = _silences(path, start, end, PAUSE_NOISE_DB, PAUSE_MIN_SECONDS)
+    except Exception:  # noqa: BLE001  pauses only refine timing; the line itself is still usable
+        return []
+    return [[round(a, 3), round(b, 3)] for a, b in found if a > start + 0.2 and b < end - 0.2]
 
 
 def find_speech_intervals(path: str, total_duration: float) -> list:
@@ -159,5 +171,6 @@ def transcribe_audio(audio_path: str, total_duration: float, work_dir: str, lang
         if on_chunk:
             on_chunk(n + 1, len(intervals))
         if text:
-            lines.append({"id": len(lines), "start": round(start, 3), "end": round(end, 3), "text": text})
+            lines.append({"id": len(lines), "start": round(start, 3), "end": round(end, 3), "text": text,
+                          "pauses": inner_pauses(audio_path, start, end)})
     return lines

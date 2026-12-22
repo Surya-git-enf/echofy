@@ -6,18 +6,18 @@ import { scrollToTarget } from "@/lib/smoothScroll";
 import EqualizerLoader from "./EqualizerLoader";
 import LanguageSelect from "./LanguageSelect";
 
-// One phrase per 10% of the dub, in order.
+// One phrase per 10% of the dub, in order. Playful on purpose: nothing about how the dub is made.
 const PHRASES = [
-  "Warming up the studio. This may take a while, grab a coffee ☕",
-  "Listening closely to every word you said 🎧",
-  "Working out who is who, so everyone gets their own voice 🎭",
-  "Writing the lines the way people really talk ✍️",
-  "Keeping names and English words exactly as they are 🔤",
-  "Halfway there. Stretch your legs, we are still cooking 🔥",
-  "Recording the new voices, one line at a time 🎙️",
-  "Fitting every line to your video's timing ⏱️",
-  "Mixing the new voices over your original music 🎶",
-  "Final polish, almost ready 🎬",
+  "Your video is in good hands 🎬",
+  "Hang tight, the magic is happening ✨",
+  "Cooking something worth the wait 🔥",
+  "Plot twist: it sounds better than the original 😎",
+  "Your audience is about to hear you everywhere 🌍",
+  "Halfway there. Stretch, sip, scroll 🫶",
+  "Making your video feel local ✨",
+  "This one is going to travel far 🚀",
+  "Almost there, do not blink 👀",
+  "Final touches, red carpet loading 🎞️",
 ];
 
 /**
@@ -45,19 +45,6 @@ function useSmoothProgress(real: number, active: boolean, key: string) {
   }, [active]);
   return shown;
 }
-
-// The dub runs in these steps, in order. The server's progress number says which one is current.
-const STEPS = [
-  "Upload your video",
-  "Extract the audio and split the voices from the music",
-  "Listen and transcribe, in short pieces",
-  "Write the dub in your language",
-  "Record each voice, line by line",
-  "Mix with your original music",
-  "Merge into your video",
-];
-const STEP_STARTS = [30, 38, 45, 71, 88]; // server progress where steps 2..6 begin (step 1 is everything before 30)
-const currentStep = (progress: number) => 1 + STEP_STARTS.filter((n) => progress >= n).length;
 
 type Phase =
   | { kind: "idle"; error?: string }
@@ -178,7 +165,7 @@ export default function UploadStudio() {
     phase.kind === "uploading"
       ? phase.waking ? "Waking the studio. This can take up to a minute."
         : phase.fraction >= 1 ? "Upload complete. Starting your dub." : `Uploading ${pct}%`
-      : phase.kind === "processing" ? phase.stage : "";
+      : "";
 
   // Bring the finished video into view once it appears below the upload card.
   const finished = phase.kind === "done";
@@ -210,13 +197,7 @@ export default function UploadStudio() {
           <div className="ready">
             <p className="file" title={phase.file.name}>{phase.file.name}</p>
             <p className="note">{fmtTime(phase.seconds)} long · {(phase.file.size / 1048576).toFixed(1)} MB</p>
-            {phase.seconds > 60 && (
-              <p className="note">
-                Long video: it is dubbed step by step, in short pieces of about 10 seconds of speech. You can follow each step once it starts.
-              </p>
-            )}
             <LanguageSelect value={language} onChange={setLanguage} disabled={short} />
-            <p className="note">Speakers are detected automatically, and each gets their own voice.</p>
             <button type="button" className="btn-grad" onClick={start} disabled={short}>let&rsquo;s dub it</button>
             <p className="note">
               {short
@@ -233,17 +214,6 @@ export default function UploadStudio() {
               ? <EqualizerLoader phrases={PHRASES} progress={pct / 100} showPercent />
               : <EqualizerLoader caption={phase.kind === "uploading" && phase.waking ? "Waking the studio..." : "Uploading your video..."} progress={pct / 100} showPercent />}
             <p className="note" role="status">{stageText}</p>
-            <ol className="steps">
-              {STEPS.map((label, i) => {
-                const now = phase.kind === "uploading" ? 0 : currentStep(phase.progress);
-                return (
-                  <li key={label} className={i < now ? "done" : i === now ? "now" : ""}>
-                    {label}
-                    {i === now && phase.kind === "processing" && <small>{phase.stage}</small>}
-                  </li>
-                );
-              })}
-            </ol>
           </div>
         )}
 

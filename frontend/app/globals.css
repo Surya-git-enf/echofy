@@ -134,14 +134,6 @@ button, select { font: inherit; }
 .drop.is-drag { background: linear-gradient(135deg, rgba(30, 176, 232, 0.18), rgba(255, 45, 149, 0.12)); }
 .drop-title { margin: 0; font-weight: 700; font-size: 1.45rem; letter-spacing: -0.01em; }
 .ready, .busy { display: grid; justify-items: center; gap: 14px; text-align: center; }
-.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; text-align: left; font-size: 0.92rem; color: #7b8a99; }
-.steps li { display: grid; gap: 2px; padding-left: 26px; position: relative; }
-.steps li::before { content: ""; position: absolute; left: 4px; top: 0.35em; width: 10px; height: 10px; border-radius: 50%; border: 2px solid #cdd7e1; }
-.steps li.done { color: #3a4a5a; }
-.steps li.done::before { background: var(--blue); border-color: var(--blue); }
-.steps li.now { color: var(--blue); font-weight: 700; }
-.steps li.now::before { border-color: var(--rose); background: var(--rose); }
-.steps small { font-weight: 400; color: #4a5a6a; }
 .file { margin: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .chips { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; min-width: 0; }
 .chips legend { width: 100%; padding: 0; margin-bottom: 10px; font-size: 0.9rem; color: #4a5a6a; text-align: center; }

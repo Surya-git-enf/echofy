@@ -337,7 +337,7 @@ A single Next.js page in [`frontend/`](frontend), built around one idea: the pag
 
 - **Hero.** A scroll-scrubbed sequence of 300 frames drawn on a canvas, as on Apple's product pages. On portrait phones the whole frame is shown with a tagline above it.
 - **Scratch card.** At the end of the hero a glitter card appears once. Scratch it and 100 credits are added. The flag is kept in the browser, so it never reappears.
-- **Upload.** Drop an MP4, pick a language from chips written in their own scripts (हिन्दी, తెలుగు, தமிழ்…), press **let's dub it**. The site reads the video length first and debits 1 credit per second after the upload succeeds (refunded if the dub fails). Balance is shown in minutes (credits / 60). 100 credits = Rs 50, so Rs 30 per minute. Progress is shown as seven steps; speech is dubbed in pieces of about 10 seconds.
+- **Upload.** Drop an MP4, pick a language from chips written in their own scripts (हिन्दी, తెలుగు, தமிழ்…), press **let's dub it**. The site reads the video length first and debits 1 credit per second after the upload succeeds (refunded if the dub fails). Balance is shown in minutes (credits / 60). 100 credits = Rs 50, so Rs 30 per minute. Progress shows a bar with friendly phrases; the pipeline internals are not shown to users.
 - **Loading.** Equaliser bars with the Echofy echo curves in the middle, and rotating status lines while the backend job runs.
 - **Result.** The dubbed video appears under the card with a download button.
 - **Studio and showcase.** Three 3D cards (voice styles, dub moods, language vibes) and a draggable 3D spiral of vertical sample dubs that play on hover.

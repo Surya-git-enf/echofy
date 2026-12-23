@@ -374,13 +374,24 @@ def separate_vocals_colab(audio_path: str, work_dir: str) -> tuple:
     base_url = os.getenv("COLAB_STEM_URL")
     if not base_url:
         raise RuntimeError("COLAB_STEM_URL is not set.")
+    base_url = base_url.rstrip("/")
     headers = {"X-API-Key": os.getenv("COLAB_STEM_KEY", ""), "ngrok-skip-browser-warning": "true"}
+    # Check the tunnel answers before uploading any audio, and say so in the log either way.
+    print(f"[colab] checking {base_url}/ ...")
+    try:
+        ping = requests.get(base_url + "/", headers=headers, timeout=10)
+    except requests.RequestException as e:
+        raise RuntimeError(f"Colab server is not reachable at {base_url} ({e}). Is the notebook running?") from e
+    if not ping.ok:
+        raise RuntimeError(f"Colab server answered {ping.status_code} at {base_url}; the ngrok tunnel may be offline.")
+    print(f"[colab] server is up ({ping.status_code}); sending {os.path.getsize(audio_path) // 1024} KB to /separate")
     with open(audio_path, "rb") as f:
-        response = requests.post(base_url.rstrip("/") + "/separate", headers=headers,
+        response = requests.post(base_url + "/separate", headers=headers,
                                  files={"audio": ("audio.wav", f, "audio/wav")}, timeout=600)
     if not response.ok:
         raise RuntimeError(f"Colab stem server failed ({response.status_code}): {response.text[:300]}")
 
+    print(f"[colab] separation done ({len(response.content) // 1024} KB returned)")
     vocals_path = os.path.join(work_dir, "vocals_colab.wav")
     background_path = os.path.join(work_dir, "background_colab.wav")
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:

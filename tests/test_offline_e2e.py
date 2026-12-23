@@ -848,6 +848,50 @@ def test_dialogue_is_written_window_by_window_with_characters_carried_forward():
     assert len(script["characters"]) == 1
 
 
+def test_colab_client_checks_the_server_before_uploading_audio():
+    import http.server, threading, io as _io, zipfile as _zip
+    seen = []
+    buf = _io.BytesIO()
+    with _zip.ZipFile(buf, "w") as z:
+        z.writestr("vocals.wav", b"v")
+        z.writestr("background.wav", b"b")
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            seen.append(("GET", self.path, self.headers.get("ngrok-skip-browser-warning")))
+            self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+
+        def do_POST(self):
+            seen.append(("POST", self.path, self.headers.get("X-API-Key")))
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200); self.end_headers(); self.wfile.write(buf.getvalue())
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    work = tempfile.mkdtemp()
+    audio = os.path.join(work, "a.wav")
+    open(audio, "wb").write(b"x" * 2048)
+    old = (os.environ.get("COLAB_STEM_URL"), os.environ.get("COLAB_STEM_KEY"))
+    try:
+        os.environ["COLAB_STEM_URL"], os.environ["COLAB_STEM_KEY"] = f"http://127.0.0.1:{server.server_port}/", "k"
+        video_service.separate_vocals_colab(audio, work)
+        assert [s[:2] for s in seen] == [("GET", "/"), ("POST", "/separate")] and seen[0][2] == "true" and seen[1][2] == "k", seen
+        server.shutdown(); server.server_close()
+        try:
+            video_service.separate_vocals_colab(audio, work)
+            raise AssertionError("an unreachable server must raise before any upload")
+        except RuntimeError as e:
+            assert "not reachable" in str(e)
+    finally:
+        for k, v in zip(("COLAB_STEM_URL", "COLAB_STEM_KEY"), old):
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
+        shutil.rmtree(work, ignore_errors=True)
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

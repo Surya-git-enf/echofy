@@ -212,6 +212,8 @@ def transcribe_and_translate(audio_path: str, target_language_label: str, total_
 WORDS_PER_SECOND_CEILING = 2.5  # a line that needs more than this many words per second will not fit its slot
 MIN_PART_SECONDS = 0.4
 FILE_WAIT_SECONDS = 240
+WINDOW_SECONDS = 10.0  # the dub is written one window of the video at a time
+WINDOW_CONTEXT_LINES = 3  # dubbed lines of the previous window shown to the model for continuity
 
 DIALOGUE_SYSTEM_INSTRUCTION = (
     "You are the lead dialogue writer and voice director at a film dubbing studio. You adapt "
@@ -619,11 +621,51 @@ def _repair_names(client, model, label: str, violations: list, names: list, data
             entry["text"] = by_id[eid]
 
 
+def split_into_windows(source_lines: list, window: float = WINDOW_SECONDS) -> list:
+    """
+    Group transcript lines into consecutive windows of about `window` seconds, by where each line starts.
+    A line is never cut: it belongs to the window it starts in. Empty windows are skipped. Pure function.
+    """
+    buckets = {}
+    for line in source_lines:
+        buckets.setdefault(int(line["start"] // window), []).append(line)
+    return [buckets[k] for k in sorted(buckets)]
+
+
+def _window_note(index: int, count: int, lines: list, characters: list, previous: list) -> str:
+    """Extra instructions for window `index` (0-based) of `count`. Empty for a single-window video."""
+    if count <= 1:
+        return ""
+    a, b = lines[0]["start"], lines[-1]["end"]
+    parts = [f"This is part {index + 1} of {count} of a longer video. You are shown only seconds {a:.0f} to {b:.0f}, and the "
+             f"transcript below covers only that part. Times are still seconds from the start of the whole video."]
+    if characters:
+        parts.append("Characters already identified in earlier parts. Keep their ids and details. Add a new id only for a "
+                     "voice that really is new, and return the full list of characters you know: "
+                     + json.dumps(characters, ensure_ascii=False))
+    if previous:
+        parts.append("The last dubbed lines before this part, for continuity of tone and wording: "
+                     + json.dumps(previous, ensure_ascii=False))
+    return "\n".join(parts) + "\n\n"
+
+
+def _window_media(uploaded, a: float, b: float):
+    """The uploaded video limited to seconds a..b when the SDK supports it, else the whole upload."""
+    try:
+        return types.Part(
+            file_data=types.FileData(file_uri=uploaded.uri, mime_type=getattr(uploaded, "mime_type", "video/mp4")),
+            video_metadata=types.VideoMetadata(start_offset=f"{max(0.0, a - 0.5):.1f}s", end_offset=f"{b + 0.5:.1f}s"),
+        )
+    except Exception:  # noqa: BLE001  older SDK or audio-only input: Gemini gets the whole file and the transcript
+        return uploaded
+
+
 def adapt_dialogue(source_lines: list, media_path: str, target_language_label: str, total_duration: float = 0.0) -> dict:
     """
-    Write the dub from Gnani's timed transcript. `media_path` is a low-resolution video (preferred, so
-    Gemini can read faces and body language) or an audio file. Names are verified afterwards and
-    repaired once if the model translated them.
+    Write the dub from Gnani's timed transcript, one ~10 second window of the video at a time. `media_path`
+    is a low-resolution video (preferred, so Gemini can read faces and body language) or an audio file.
+    Characters found in earlier windows are passed forward so every character keeps one identity and
+    voice. Names are verified afterwards on the whole script and repaired once if the model translated them.
     """
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
@@ -632,22 +674,48 @@ def adapt_dialogue(source_lines: list, media_path: str, target_language_label: s
 
     client = genai.Client(api_key=api_key, http_options=types.HttpOptions(api_version=API_VERSION))
     uploaded = _wait_until_active(client, client.files.upload(file=media_path))
+    is_video = str(media_path).lower().endswith((".mp4", ".mov", ".webm", ".mkv"))
 
-    prompt = DIALOGUE_PROMPT_TEMPLATE.format(
-        target_language=target_language_label,
-        duration=total_duration or 0.0,
-        line_count=len(source_lines),
-        lines_block=format_lines_block(source_lines),
-        max_characters=MAX_CHARACTERS,
-        tag_list=", ".join(f"<{t}>" for t in GNANI_VALID_TAGS),
-        min_part=MIN_PART_SECONDS,
-        worked_example=WORKED_EXAMPLE,
-        genders=", ".join(GENDERS),
-        age_groups=", ".join(AGE_GROUPS),
-        archetypes=", ".join(ARCHETYPES),
-        emotions=", ".join(EMOTIONS),
-    )
-    data = _generate(client, model, [prompt, uploaded], DIALOGUE_SYSTEM_INSTRUCTION)
+    windows = split_into_windows(source_lines)
+    merged = {"detected_source_language": None, "scene_summary": None, "keep_terms": [], "characters": [], "lines": []}
+    known = {}  # character id -> character, in the order first seen
+    previous = []
+    for index, lines in enumerate(windows):
+        base = DIALOGUE_PROMPT_TEMPLATE.format(
+            target_language=target_language_label,
+            duration=total_duration or 0.0,
+            line_count=len(lines),
+            lines_block=format_lines_block(lines),
+            max_characters=MAX_CHARACTERS,
+            tag_list=", ".join(f"<{t}>" for t in GNANI_VALID_TAGS),
+            min_part=MIN_PART_SECONDS,
+            worked_example=WORKED_EXAMPLE,
+            genders=", ".join(GENDERS),
+            age_groups=", ".join(AGE_GROUPS),
+            archetypes=", ".join(ARCHETYPES),
+            emotions=", ".join(EMOTIONS),
+        )
+        prompt = _window_note(index, len(windows), lines, list(known.values()), previous) + base
+        media = _window_media(uploaded, lines[0]["start"], lines[-1]["end"]) if (is_video and len(windows) > 1) else uploaded
+        try:
+            data = _generate(client, model, [prompt, media], DIALOGUE_SYSTEM_INSTRUCTION)
+        except Exception as exc:  # one retry per window: a long video should not fail on one hiccup
+            print(f"[gemini] window {index + 1}/{len(windows)} failed ({str(exc)[:160]}); retrying once.")
+            data = _generate(client, model, [prompt, media], DIALOGUE_SYSTEM_INSTRUCTION)
+
+        merged["detected_source_language"] = merged["detected_source_language"] or data.get("detected_source_language")
+        merged["scene_summary"] = merged["scene_summary"] or data.get("scene_summary")
+        for term in data.get("keep_terms") or []:
+            if term not in merged["keep_terms"]:
+                merged["keep_terms"].append(term)
+        for ch in data.get("characters") or []:
+            if isinstance(ch, dict) and ch.get("id") and ch["id"] not in known:
+                known[ch["id"]] = ch
+        window_lines = [l for l in (data.get("lines") or []) if isinstance(l, dict)]
+        merged["lines"].extend(window_lines)
+        previous = [{"speaker": l.get("speaker"), "text": l.get("text")} for l in window_lines[-WINDOW_CONTEXT_LINES:]]
+    merged["characters"] = list(known.values())
+    data = merged
 
     violations = find_name_violations(source_lines, data)
     if violations:

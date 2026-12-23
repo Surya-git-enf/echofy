@@ -806,6 +806,48 @@ def test_debug_summary_warns_when_vocals_were_not_separated():
     assert info["warnings"] and info["cast"]["a"]["lines"] == 1
 
 
+def test_dialogue_is_written_window_by_window_with_characters_carried_forward():
+    lines = [{"id": 0, "start": 1.0, "end": 3.0, "text": "a"}, {"id": 1, "start": 4.0, "end": 6.0, "text": "b"},
+             {"id": 2, "start": 12.0, "end": 14.0, "text": "c"}, {"id": 3, "start": 31.0, "end": 33.0, "text": "d"}]
+    windows = gemini_service.split_into_windows(lines)
+    assert [[l["id"] for l in w] for w in windows] == [[0, 1], [2], [3]]  # an empty 20-30 s window is skipped
+
+    prompts = []
+
+    class FakeFiles:
+        def upload(self, file):
+            return types.SimpleNamespace(name=None, uri="u", mime_type="video/mp4", state=None)
+
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            prompts.append(contents[0])
+            ids = [int(x) for x in re.findall(r"id=(\d+)", contents[0].split("TIMED TRANSCRIPT")[1].split("WORK IN")[0])]
+            return types.SimpleNamespace(text=json.dumps({
+                "detected_source_language": "English", "scene_summary": "s", "keep_terms": [],
+                "characters": [{"id": "speaker_1", "gender": "male", "age_group": "young", "archetype": "default", "voice_description": "v"}],
+                "lines": [{"id": i, "speaker": "speaker_1", "emotion": "neutral", "text": f"line {i}"} for i in ids]}))
+
+    class FakeClient:
+        def __init__(self, api_key=None, http_options=None):
+            self.files, self.models = FakeFiles(), FakeModels()
+
+    genai, gtypes = sys.modules["google.genai"], sys.modules["google.genai.types"]
+    saved = (genai.Client, getattr(gtypes, "HttpOptions", None), getattr(gtypes, "GenerateContentConfig", None))
+    genai.Client = FakeClient
+    gtypes.HttpOptions = lambda **kw: kw
+    gtypes.GenerateContentConfig = lambda **kw: kw
+    os.environ["GEMINI_API_KEY"] = "test-key"
+    try:
+        script = REAL_ADAPT(lines, "video.mp4", "Hindi", 40.0)
+    finally:
+        genai.Client, gtypes.HttpOptions, gtypes.GenerateContentConfig = saved
+    assert len(prompts) == 3
+    assert "part 2 of 3" in prompts[1] and "speaker_1" in prompts[1].split("TASK")[0]  # earlier characters are handed on
+    assert "Characters already identified" not in prompts[0]
+    assert [s["translated_text"] for s in script["segments"]] == ["line 0", "line 1", "line 2", "line 3"]
+    assert len(script["characters"]) == 1
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

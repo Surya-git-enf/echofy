@@ -466,15 +466,21 @@ def mix_with_background_music(dubbed_track_path: str, background_music_path: str
     else:
         mix_bg = "[bgd]"
     chains.append(
-        f"[voice_mix]{mix_bg}amix=inputs=2:duration=first:normalize=0,"
-        f"loudnorm=I={LOUDNESS_TARGET_LUFS}:TP=-1.5:LRA=11[out]"
+        f"[voice_mix]{mix_bg}amix=inputs=2:duration=first:normalize=0[out]"
     )
 
+    # The whole mix is levelled with ONE fixed gain (not the dynamic loudnorm filter, which changes gain
+    # over time and makes the music pump up and down), then a limiter keeps peaks under -1.5 dBTP.
+    pre_path = output_path + ".pre.wav"
     cmd = ["ffmpeg", "-y", "-hide_banner", "-i", dubbed_track_path, "-i", background_music_path,
-           "-filter_complex", ";".join(chains), *maps, output_path]
+           "-filter_complex", ";".join(chains), *maps, pre_path]
     if bg_applied_path:
         cmd += ["-map", "[bgd_out]", bg_applied_path]
     _run(cmd)
+    gain_db = max(-12.0, min(12.0, LOUDNESS_TARGET_LUFS - measure_lufs(pre_path)))
+    _run(["ffmpeg", "-y", "-hide_banner", "-i", pre_path, "-af", f"volume={gain_db:.2f}dB,alimiter=limit=0.84:level=disabled",
+          output_path])
+    os.remove(pre_path)
     return voice_gain_db
 
 

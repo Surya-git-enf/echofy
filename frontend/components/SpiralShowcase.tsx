@@ -94,7 +94,6 @@ export default function SpiralShowcase() {
   return (
     <section ref={section} className="showcase" id="showcase">
       <h2 className="section-title">Hear the difference</h2>
-      <p className="showcase-note">Hover or tap a video to play it. Tap the speaker for sound. Drag to spin.</p>
       <div
         className="orbit"
         onPointerDown={(e) => { dragging.current = true; moved.current = 0; lastX.current = e.clientX; }}

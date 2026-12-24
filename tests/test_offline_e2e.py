@@ -865,7 +865,7 @@ def test_colab_client_checks_the_server_before_uploading_audio():
             self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
 
         def do_POST(self):
-            seen.append(("POST", self.path, self.headers.get("X-API-Key")))
+            seen.append(("POST", self.path, None))
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
             self.send_response(200); self.end_headers(); self.wfile.write(buf.getvalue())
 
@@ -878,7 +878,7 @@ def test_colab_client_checks_the_server_before_uploading_audio():
     try:
         os.environ["COLAB_STEM_URL"], os.environ["COLAB_STEM_KEY"] = f"http://127.0.0.1:{server.server_port}/", "k"
         video_service.separate_vocals_colab(audio, work)
-        assert [s[:2] for s in seen] == [("GET", "/"), ("POST", "/separate")] and seen[0][2] == "true" and seen[1][2] == "k", seen
+        assert [s[:2] for s in seen] == [("GET", "/"), ("POST", "/separate")] and seen[0][2] == "true" and seen[0][2] == "true", seen
         server.shutdown(); server.server_close()
         try:
             video_service.separate_vocals_colab(audio, work)

@@ -263,7 +263,7 @@ Results go to `test/outputs/<input>__<language>/` and are scored by the quality 
 | `GEMINI_API_KEY` | always | Dialogue adaptation, speakers, emotions, quality judge |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | always | Storage and job state |
 | `STEMSPLIT_API_KEY` | always | Vocal separation (without it the FFmpeg fallback background is used) |
-| `COLAB_STEM_URL`, `COLAB_STEM_KEY` | optional | Demucs stem server from `colab/echofy_stem_server.ipynb`, tried before stemsplit.io. The key must match the notebook's `STEM_API_KEY` secret |
+| `COLAB_STEM_URL` | optional | Demucs stem server from `colab/echofy_stem_server.ipynb` (no API key; keep the URL private), tried before stemsplit.io. Test it with `colab/echofy_stem_test.ipynb` |
 | `GNANI_API_KEY` | always (speech-to-text) and engine `gnani` (default, TTS) | Gnani Vachana STT and TTS |
 | `GNANI_STT_LANGUAGE` | optional | Source language codes for STT, default `en-IN,hi-IN,te-IN,ta-IN` |
 | `TRANSCRIBE_ENGINE` | optional | `gnani` (default) or `gemini` to let Gemini transcribe |

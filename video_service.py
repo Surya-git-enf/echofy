@@ -368,14 +368,13 @@ def _ffmpeg_background(audio_path: str, work_dir: str) -> tuple:
 def separate_vocals_colab(audio_path: str, work_dir: str) -> tuple:
     """
     Separate vocals with the Demucs server in colab/echofy_stem_server.ipynb (exposed through ngrok).
-    Returns (vocals_path, background_path). Needs COLAB_STEM_URL; COLAB_STEM_KEY must match the
-    notebook's STEM_API_KEY.
+    Returns (vocals_path, background_path). Needs COLAB_STEM_URL. The server takes no API key.
     """
     base_url = os.getenv("COLAB_STEM_URL")
     if not base_url:
         raise RuntimeError("COLAB_STEM_URL is not set.")
     base_url = base_url.rstrip("/")
-    headers = {"X-API-Key": os.getenv("COLAB_STEM_KEY", ""), "ngrok-skip-browser-warning": "true"}
+    headers = {"ngrok-skip-browser-warning": "true"}
     # Check the tunnel answers before uploading any audio, and say so in the log either way.
     print(f"[colab] checking {base_url}/ ...")
     try:
